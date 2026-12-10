@@ -68,6 +68,15 @@ process that created it ends. They live in `state/semaphores.json`, shared by ev
 resource another semaphore holds is refused `SEMAPHORE_HELD` - a tripwire, not a sandbox. `enabled = false`: the
 three tools are not registered and mh-mcp works as 0.1.14 did.
 
+Since 0.1.16 `gitCommit` has a stop-list for the commit message (`gitcommit.STOP_WORDS`): `Co-Authored-By` and
+`Assisted-by: Claude` - trailers that would name the tool which helped write the change as its author or assistant.
+A message that contains any of them is refused before any git step runs: the reply is a tool error
+`{"error": "STOP_WORD", "stopWords": [<the stop-words found, in stop-list order>], "message": "the commit message
+contains the stop-word(s) '<word>', ... - nothing was committed"}`, and nothing is added, committed or pushed. The
+match is a case-insensitive substring, because git matches trailer keys case-insensitively and `Co-authored-by` is
+the common spelling; whitespace is not normalized, so `Assisted-by:Claude` (no space) is not caught. The list is a
+constant, not a config key: changing it is a release.
+
 The sections up to [Tests](#tests) hold what does not depend on the OS; [Windows](#windows) and [Linux](#linux) hold
 the configuration of each.
 

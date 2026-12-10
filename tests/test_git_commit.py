@@ -10,7 +10,7 @@ import pytest
 
 from mh_mcp_server.config import load_config, read_text_if_exists
 from mh_mcp_server.execution import production_runtime
-from mh_mcp_server.gitcommit import git_commit
+from mh_mcp_server.gitcommit import STOP_WORDS, git_commit, stop_words_in
 from mh_mcp_server.session_state import SessionState, save_state
 from support import call, connect, write_home
 
@@ -204,6 +204,53 @@ def test_a_bad_session_and_a_too_long_timeout_are_refused(tmp_path: Path):
     assert git_commit(rt, SID, str(tmp_path), ["a.txt"], "m", timeout_seconds=59).header["error"] == "TIMEOUT_TOO_LARGE"
 
 
+# ==================== stop-words (0.1.16) ====================
+
+def test_the_stop_words_are_the_two_authorship_trailers():
+    assert STOP_WORDS == ("Co-Authored-By", "Assisted-by: Claude")
+
+
+@pytest.mark.parametrize("message, found", [
+    ("fix\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", ("Co-Authored-By",)),
+    ("fix\n\nCo-authored-by: someone <s@example.com>", ("Co-Authored-By",)),
+    ("fix\n\nco-authored-by: someone", ("Co-Authored-By",)),
+    ("fix\n\nAssisted-by: Claude Code", ("Assisted-by: Claude",)),
+    ("fix\n\nASSISTED-BY: CLAUDE", ("Assisted-by: Claude",)),
+    ("Assisted-by: Claude\r\nCo-Authored-By: x", ("Co-Authored-By", "Assisted-by: Claude")),
+    ("fix\n\nAssisted-by: a reviewer", ()),
+    ("Claude wrote nothing here", ()),
+    ("plain message", ()),
+])
+def test_stop_words_in_finds_each_stop_word_case_insensitive(message: str, found: tuple):
+    assert stop_words_in(message) == found
+
+
+def test_stop_words_in_takes_its_own_list():
+    assert stop_words_in("Signed-off-by: me", ("signed-off-by", "Co-Authored-By")) == ("signed-off-by",)
+    assert stop_words_in("anything", ()) == ()
+
+
+@pytest.mark.parametrize("message, found", [
+    ("fix\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", ["Co-Authored-By"]),
+    ("fix\n\nAssisted-by: Claude", ["Assisted-by: Claude"]),
+    ("fix\n\nco-authored-by: x\nassisted-by: claude", ["Co-Authored-By", "Assisted-by: Claude"]),
+])
+def test_a_message_with_a_stop_word_is_refused_and_nothing_is_committed_or_staged(tmp_path: Path, message: str,
+                                                                                   found: list):
+    origin, work = repos(tmp_path)
+    (work / "a.txt").write_text("a10\n", encoding="utf-8")
+    head = git(work, "rev-parse", "HEAD")
+
+    reply = git_commit(runtime(tmp_path), SID, str(work), ["a.txt"], message)
+
+    assert reply.is_error and reply.header["error"] == "STOP_WORD", reply
+    assert reply.header["stopWords"] == found
+    assert all(f"'{word}'" in reply.header["message"] for word in found), reply.header
+    assert git(work, "rev-parse", "HEAD") == head and git(origin, "rev-parse", "main") == head
+    assert git(work, "diff", "--cached", "--name-only") == ""
+    assert git(work, "status", "--porcelain") == "M a.txt"
+
+
 # ==================== through stdio ====================
 
 def test_git_commit_through_stdio_takes_paths_as_a_list(tmp_path: Path):
@@ -218,3 +265,19 @@ def test_git_commit_through_stdio_takes_paths_as_a_list(tmp_path: Path):
     header, text, is_error = anyio.run(main)
     assert not is_error and header["exitCode"] == 0, header
     assert text.splitlines()[0].endswith(" stdio") and "M\ta.txt" in text
+
+
+def test_a_stop_word_through_stdio_is_a_tool_error_naming_it(tmp_path: Path):
+    _, work = repos(tmp_path)
+    (work / "a.txt").write_text("a11\n", encoding="utf-8")
+    head = git(work, "rev-parse", "HEAD")
+
+    async def main():
+        async with connect(write_home(tmp_path)) as session:
+            return await call(session, "gitCommit", sessionId=SID, repo=str(work), paths=["a.txt"],
+                              message="stdio\n\nAssisted-by: Claude Code", push=False)
+
+    header, _, is_error = anyio.run(main)
+    assert is_error and header["error"] == "STOP_WORD" and header["stopWords"] == ["Assisted-by: Claude"], header
+    assert "'Assisted-by: Claude'" in header["message"]
+    assert git(work, "rev-parse", "HEAD") == head

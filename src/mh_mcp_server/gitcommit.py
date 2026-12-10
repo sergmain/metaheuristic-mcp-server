@@ -17,6 +17,11 @@ A path names a file, or a file deleted since HEAD, under the repository's top le
 is the point. So the top level itself, an existing directory and a wildcard are refused, and every path obeys writeFile's
 roots and [excluded]. A step still running at the call's deadline is killed (children.run_child) and reported as
 `timedOut`.
+
+Since 0.1.16 a message that contains a stop-word (STOP_WORDS - an authorship / assistance trailer naming the tool that
+wrote the change) is refused STOP_WORD before any git step runs, with the stop-words found: nothing is added, committed
+or pushed. The check is a case-insensitive substring match, since git trailers are matched case-insensitively and
+`Co-authored-by` is the common spelling.
 """
 
 from __future__ import annotations
@@ -36,6 +41,8 @@ from mh_mcp_server.session_state import load_state
 PATHS_MAX = 200
 WILDCARDS = frozenset("*?[")
 OUTPUT_CHARS = 8000
+# 0.1.16: a commit message containing any of these (case-insensitive) is refused STOP_WORD
+STOP_WORDS = ("Co-Authored-By", "Assisted-by: Claude")
 # variables that would point git at another repository, index or work tree than the one named
 REPO_VARIABLES = frozenset(name.casefold() for name in (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -53,6 +60,12 @@ def relative_parts(path: Path, top: Path) -> str:
     """`path` (already known to lie under `top`, by is_under) relative to `top`, with / - by components, since the two
     may differ in the case of a drive letter or a directory."""
     return Path(*path.parts[len(top.parts):]).as_posix()
+
+
+def stop_words_in(message: str, stop_words: Sequence[str] = STOP_WORDS) -> tuple[str, ...]:
+    """The stop-words `message` contains, case-insensitive, in the order of `stop_words`."""
+    folded = message.casefold()
+    return tuple(word for word in stop_words if word.casefold() in folded)
 
 
 def message_bytes(message: str) -> bytes:
@@ -76,6 +89,11 @@ def git_commit(rt: Runtime, session_id: str, repo: str, paths: Sequence[str], me
     if not paths or len(paths) > PATHS_MAX or not message.strip() or timeout < 1:
         return refusal("BAD_ARGUMENTS", session_id,
                        message=f"paths: 1 - {PATHS_MAX}, message must not be blank, timeoutSeconds >= 1")
+    triggered = stop_words_in(message)
+    if triggered:
+        return refusal("STOP_WORD", session_id, stopWords=list(triggered),
+                       message="the commit message contains the stop-word(s) "
+                               + ", ".join(f"'{word}'" for word in triggered) + " - nothing was committed")
     target = _target(rt, session_id, repo, rt.config.write_roots)
     if isinstance(target, Reply):
         return target

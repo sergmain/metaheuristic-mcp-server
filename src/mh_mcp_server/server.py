@@ -76,6 +76,8 @@ TOOLS_0_1_14 = TOOLS_0_1_13
 # 0.1.15: semaphores over shared build resources - registered only while config [semaphores] enabled
 SEMAPHORE_TOOLS = ("acquireSemaphore", "releaseSemaphore", "listSemaphores")
 TOOLS_0_1_15 = TOOLS_0_1_14 + SEMAPHORE_TOOLS
+# 0.1.16: no new tool - gitCommit refuses a message containing a stop-word (gitcommit.STOP_WORDS)
+TOOLS_0_1_16 = TOOLS_0_1_15
 
 
 class Edit(pydantic.BaseModel):
@@ -301,9 +303,10 @@ def build_server(rt: Runtime) -> FastMCP:
         quoted: `git add -- <paths>` (new, modified and deleted files), `git commit -F - -- <paths>` (the message on stdin;
         another path's staged change stays out of the commit and stays staged), then `git push origin HEAD` unless push
         is false. A path names one file, or one deleted since HEAD, under the repository's top level - never the
-        repository itself, a directory or a wildcard. Header: repo, branch, commit, files, pushed, exitCode (0 when every
-        step succeeded), step (the step that failed), timedOut; content 1: the commit's name-status and git's push
-        output, or the failed step's output."""
+        repository itself, a directory or a wildcard. A message containing a stop-word (`Co-Authored-By`,
+        `Assisted-by: Claude`; case-insensitive) is refused STOP_WORD with `stopWords` - the ones found - and nothing is
+        run. Header: repo, branch, commit, files, pushed, exitCode (0 when every step succeeded), step (the step that
+        failed), timedOut; content 1: the commit's name-status and git's push output, or the failed step's output."""
         return await anyio.to_thread.run_sync(run_git_commit, rt, sessionId, repo, paths, message, push, timeoutSeconds)
 
     install_call_handler(mcp, rt)
