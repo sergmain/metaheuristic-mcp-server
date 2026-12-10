@@ -70,6 +70,12 @@ enabled = true
 ttlSeconds = 600
 mavenDirs = ["C:/sandbox/_work/doc-processing-angular/java/legal", "C:/sandbox/_work/doc-processing-angular/java/call-cc-func"]
 mavenMultiApp = ["C:/sandbox/_work/metaheuristic", "C:/sandbox/_work/jcons"]
+
+# gitCommit's stop-words (0.1.16; a config key since 0.1.17): a commit message containing any of them, case-insensitive,
+# is refused STOP_WORD and nothing is run. The list replaces this default as a whole; [] - no check. Equal to
+# gitcommit.STOP_WORDS.
+[gitCommit]
+stopWords = ["Co-Authored-By", "Assisted-by: Claude"]
 """
 
 # table -> key -> kind. A table or key absent here is unknown, and unknown is an error: a misspelt key must never
@@ -85,6 +91,7 @@ _SCHEMA: dict[str, dict[str, str]] = {
     "excluded": {"paths": "str_list"},
     "sql": {"psql": "str", "host": "str", "port": "int", "user": "str", "database": "str", "passwordVariable": "str"},
     "semaphores": {"enabled": "bool", "ttlSeconds": "int", "mavenDirs": "str_list", "mavenMultiApp": "str_list"},
+    "gitCommit": {"stopWords": "str_list"},
 }
 # Tables whose keys are free (environment-variable names); their values must be strings.
 _FREE_TABLES = frozenset({"env"})
@@ -119,6 +126,7 @@ class Config:
     semaphore_ttl_seconds: int        # a semaphore unused this long is gone
     maven_dirs: tuple[Path, ...]      # each one MAVEN resource as a whole
     maven_multi_app: tuple[Path, ...]  # under each, every directory holding a pom is its own MAVEN resource
+    git_stop_words: tuple[str, ...]   # gitCommit (0.1.17): a message containing one of these is refused STOP_WORD
 
 
 class ConfigError(Exception):
@@ -263,6 +271,10 @@ def _to_config(m: Mapping[str, Any]) -> Config:
     if execution["maxForegroundSeconds"] < execution["defaultForegroundSeconds"]:
         raise ConfigError(f"execution.maxForegroundSeconds ({execution['maxForegroundSeconds']}) is less than "
                           f"execution.defaultForegroundSeconds ({execution['defaultForegroundSeconds']})")
+    stop_words = m["gitCommit"]["stopWords"]
+    if any(not word.strip() for word in stop_words):
+        raise ConfigError(f"'gitCommit.stopWords' must not hold a blank stop-word - it would refuse every commit, "
+                          f"got {stop_words!r}")
     return Config(
         shell_executable=m["shell"]["executable"],
         shell_args=tuple(m["shell"]["args"]),
@@ -289,4 +301,5 @@ def _to_config(m: Mapping[str, Any]) -> Config:
         semaphore_ttl_seconds=m["semaphores"]["ttlSeconds"],
         maven_dirs=tuple(Path(p) for p in m["semaphores"]["mavenDirs"]),
         maven_multi_app=tuple(Path(p) for p in m["semaphores"]["mavenMultiApp"]),
+        git_stop_words=tuple(stop_words),
     )

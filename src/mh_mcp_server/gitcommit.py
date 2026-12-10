@@ -22,6 +22,9 @@ Since 0.1.16 a message that contains a stop-word (STOP_WORDS - an authorship / a
 wrote the change) is refused STOP_WORD before any git step runs, with the stop-words found: nothing is added, committed
 or pushed. The check is a case-insensitive substring match, since git trailers are matched case-insensitively and
 `Co-authored-by` is the common spelling.
+
+Since 0.1.17 the list is config [gitCommit] stopWords (config.Config.git_stop_words), whose default equals STOP_WORDS;
+a home's list replaces the default as a whole, and [] turns the check off.
 """
 
 from __future__ import annotations
@@ -89,7 +92,7 @@ def git_commit(rt: Runtime, session_id: str, repo: str, paths: Sequence[str], me
     if not paths or len(paths) > PATHS_MAX or not message.strip() or timeout < 1:
         return refusal("BAD_ARGUMENTS", session_id,
                        message=f"paths: 1 - {PATHS_MAX}, message must not be blank, timeoutSeconds >= 1")
-    triggered = stop_words_in(message)
+    triggered = stop_words_in(message, rt.config.git_stop_words)
     if triggered:
         return refusal("STOP_WORD", session_id, stopWords=list(triggered),
                        message="the commit message contains the stop-word(s) "

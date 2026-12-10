@@ -74,8 +74,9 @@ A message that contains any of them is refused before any git step runs: the rep
 `{"error": "STOP_WORD", "stopWords": [<the stop-words found, in stop-list order>], "message": "the commit message
 contains the stop-word(s) '<word>', ... - nothing was committed"}`, and nothing is added, committed or pushed. The
 match is a case-insensitive substring, because git matches trailer keys case-insensitively and `Co-authored-by` is
-the common spelling; whitespace is not normalized, so `Assisted-by:Claude` (no space) is not caught. The list is a
-constant, not a config key: changing it is a release.
+the common spelling; whitespace is not normalized, so `Assisted-by:Claude` (no space) is not caught. Since 0.1.17 the
+list is config `[gitCommit] stopWords` (see [Configuration](#configuration)): its default is these two, a home's list
+replaces it as a whole, and `[]` turns the check off.
 
 The sections up to [Tests](#tests) hold what does not depend on the OS; [Windows](#windows) and [Linux](#linux) hold
 the configuration of each.
@@ -131,6 +132,13 @@ On the command path only a path written out in the text is seen; one built at ru
 the password. The password itself goes into `[env]` and its name into `[secrets]`, so it is masked like every secret;
 `[sql]` has no password key. The defaults (`localhost`, `5432`, `mh_mcp_ro`, `mh`, `MH_MCP_SQL_PASSWORD`) fit the dev
 box, so a home normally has no `[sql]` table at all.
+
+`[gitCommit] stopWords` (since 0.1.17) is gitCommit's stop-list, an array of strings; the default `["Co-Authored-By",
+"Assisted-by: Claude"]` equals `gitcommit.STOP_WORDS` (a test keeps them equal). A home's array replaces the default as
+a whole, so it names every stop-word wanted; `[]` turns the check off; a blank entry is a config error, since it would
+refuse every commit. The list is read at the server's start, like the whole file: a change takes effect at the next
+Desktop restart. A home that has the table cannot be served by a release before 0.1.17 - the older server refuses the
+unknown table and does not start - so a rollback below 0.1.17 removes the table as well.
 
 ## Tests
 
@@ -189,6 +197,14 @@ them:
 ```
 [excluded]
 paths = ["C:\\Windows"]
+```
+
+gitCommit's stop-list (since 0.1.17) is stated in the file, though it equals the default, so the box's list is visible
+where it is changed:
+
+```
+[gitCommit]
+stopWords = ["Co-Authored-By", "Assisted-by: Claude"]
 ```
 
 sqlQuery's password (since 0.1.12) is one more `[env]` variable, listed in `[secrets]`:

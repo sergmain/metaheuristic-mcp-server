@@ -4,6 +4,7 @@ import pytest
 
 from mh_mcp_server.config import (Config, ConfigError, DEFAULT_CONFIG_TOML, HOME_VARIABLE, excluded_by,
                                   excluded_in_text, is_under, load_config, read_text_if_exists, resolve_home)
+from mh_mcp_server.gitcommit import STOP_WORDS
 
 HOME = Path("C:/_mh/mh-mcp-server-test-home")
 
@@ -39,6 +40,12 @@ def test_defaults_when_the_file_is_absent():
     assert c.maven_dirs == (Path("C:/sandbox/_work/doc-processing-angular/java/legal"),
                             Path("C:/sandbox/_work/doc-processing-angular/java/call-cc-func"))
     assert c.maven_multi_app == (Path("C:/sandbox/_work/metaheuristic"), Path("C:/sandbox/_work/jcons"))
+    assert c.git_stop_words == ("Co-Authored-By", "Assisted-by: Claude")
+
+
+def test_the_default_git_stop_words_are_gitcommits_stop_words():
+    # 0.1.17: the config default and gitcommit.STOP_WORDS (stop_words_in's default) must not drift apart
+    assert load_config(HOME, absent).git_stop_words == STOP_WORDS
 
 
 def test_the_default_file_text_loads_to_the_defaults():
@@ -72,6 +79,8 @@ def test_the_default_file_text_loads_to_the_defaults():
     ('[semaphores]\nttlSeconds = 120', "semaphore_ttl_seconds", 120),
     ('[semaphores]\nmavenDirs = ["C:/w/a"]', "maven_dirs", (Path("C:/w/a"),)),
     ('[semaphores]\nmavenMultiApp = []', "maven_multi_app", ()),
+    ('[gitCommit]\nstopWords = ["Signed-off-by"]', "git_stop_words", ("Signed-off-by",)),
+    ('[gitCommit]\nstopWords = []', "git_stop_words", ()),
 ])
 def test_each_key_overrides_its_default(toml: str, attribute: str, expected):
     assert getattr(load_config(HOME, text_of(toml)), attribute) == expected
@@ -93,6 +102,7 @@ def test_a_key_left_out_keeps_its_default_beside_an_overridden_one():
     ('[output]\nmaxline = 10', "output.maxline"),
     ('[shel]\nexecutable = "pwsh"', "shel"),
     ('[sql]\npassword = "pw"', "sql.password"),
+    ('[gitCommit]\nstopWord = []', "gitCommit.stopWord"),
     ('rootKey = 1', "rootKey"),
 ])
 def test_an_unknown_table_or_key_raises_naming_it(toml: str, named: str):
@@ -112,6 +122,8 @@ def test_an_unknown_table_or_key_raises_naming_it(toml: str, named: str):
     ('[semaphores]\nenabled = "false"', "semaphores.enabled"),
     ('[semaphores]\nenabled = 0', "semaphores.enabled"),
     ('[semaphores]\nttlSeconds = true', "semaphores.ttlSeconds"),
+    ('[gitCommit]\nstopWords = "Co-Authored-By"', "gitCommit.stopWords"),
+    ('[gitCommit]\nstopWords = ["Co-Authored-By", 1]', "gitCommit.stopWords"),
 ])
 def test_a_wrong_type_raises_naming_the_key(toml: str, named: str):
     with pytest.raises(ConfigError) as e:
@@ -128,6 +140,16 @@ def test_max_foreground_below_default_foreground_raises():
     with pytest.raises(ConfigError) as e:
         load_config(HOME, text_of('[execution]\ndefaultForegroundSeconds = 30\nmaxForegroundSeconds = 20'))
     assert "maxForegroundSeconds" in str(e.value)
+
+
+@pytest.mark.parametrize("toml", [
+    '[gitCommit]\nstopWords = [""]',
+    '[gitCommit]\nstopWords = ["Co-Authored-By", "  "]',
+])
+def test_a_blank_git_stop_word_raises_since_it_would_refuse_every_commit(toml: str):
+    with pytest.raises(ConfigError) as e:
+        load_config(HOME, text_of(toml))
+    assert "'gitCommit.stopWords'" in str(e.value) and "blank" in str(e.value)
 
 
 def test_max_foreground_equal_to_default_foreground_is_accepted():

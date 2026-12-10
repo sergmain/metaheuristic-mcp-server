@@ -42,8 +42,8 @@ def repos(tmp_path: Path) -> tuple[Path, Path]:
     return origin, work
 
 
-def runtime(tmp_path: Path):
-    home = write_home(tmp_path)
+def runtime(tmp_path: Path, extra_toml: str = ""):
+    home = write_home(tmp_path, extra_toml)
     return production_runtime(home, load_config(home, read_text_if_exists))
 
 
@@ -249,6 +249,35 @@ def test_a_message_with_a_stop_word_is_refused_and_nothing_is_committed_or_stage
     assert git(work, "rev-parse", "HEAD") == head and git(origin, "rev-parse", "main") == head
     assert git(work, "diff", "--cached", "--name-only") == ""
     assert git(work, "status", "--porcelain") == "M a.txt"
+
+
+def test_the_stop_words_of_the_config_replace_the_default_list(tmp_path: Path):
+    # 0.1.17: config [gitCommit] stopWords - the home's list replaces the default as a whole
+    _, work = repos(tmp_path)
+    rt = runtime(tmp_path, '[gitCommit]\nstopWords = ["Signed-off-by"]\n')
+    (work / "a.txt").write_text("a12\n", encoding="utf-8")
+    head = git(work, "rev-parse", "HEAD")
+
+    refused = git_commit(rt, SID, str(work), ["a.txt"], "x\n\nsigned-off-by: me", push=False)
+
+    assert refused.is_error and refused.header["stopWords"] == ["Signed-off-by"], refused
+    assert git(work, "rev-parse", "HEAD") == head
+
+    message = "y\n\nCo-Authored-By: not on this list"
+    committed_reply = git_commit(rt, SID, str(work), ["a.txt"], message, push=False)
+
+    assert committed_reply.header["exitCode"] == 0, committed_reply
+    assert git(work, "log", "-1", "--format=%B") == message
+
+
+def test_an_empty_stop_word_list_in_the_config_turns_the_check_off(tmp_path: Path):
+    _, work = repos(tmp_path)
+    (work / "a.txt").write_text("a13\n", encoding="utf-8")
+
+    reply = git_commit(runtime(tmp_path, "[gitCommit]\nstopWords = []\n"), SID, str(work), ["a.txt"],
+                       "z\n\nAssisted-by: Claude", push=False)
+
+    assert not reply.is_error and reply.header["exitCode"] == 0, reply
 
 
 # ==================== through stdio ====================
