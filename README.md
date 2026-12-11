@@ -78,6 +78,16 @@ the common spelling; whitespace is not normalized, so `Assisted-by:Claude` (no s
 list is config `[gitCommit] stopWords` (see [Configuration](#configuration)): its default is these two, a home's list
 replaces it as a whole, and `[]` turns the check off.
 
+Since 0.1.18 `gitCommit` hands the paths to git through a file instead of its command line, so their number has no
+limit. It was 200, a stand-in for the real limit: a Windows command line ends at 32,767 characters (probed 2026-12-11:
+380 paths of 85 characters did not start, `WinError 206`). The tool is called as before, with `paths`. Once every path
+has passed the checks, the call gets its own directory `runs/<sessionId>/<callId>/` (the header's `callId`) and writes
+`pathspec.txt` there, one path per line relative to the repository's top, UTF-8; a path git would misread - one
+starting with `"` or holding a line break - is C-quoted as `core.quotePath` writes it. `git add
+--pathspec-from-file=<file>` and `git commit -F - --pathspec-from-file=<file>` read it, with the semantics of `--
+<paths>`: another path's staged change stays out of the commit and stays staged (probed on git 2.45.1 with 1200 files).
+The file stays in the call's directory, a record of what was committed.
+
 The sections up to [Tests](#tests) hold what does not depend on the OS; [Windows](#windows) and [Linux](#linux) hold
 the configuration of each.
 

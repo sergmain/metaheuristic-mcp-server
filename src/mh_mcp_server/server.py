@@ -80,6 +80,8 @@ TOOLS_0_1_15 = TOOLS_0_1_14 + SEMAPHORE_TOOLS
 TOOLS_0_1_16 = TOOLS_0_1_15
 # 0.1.17: no new tool - gitCommit's stop-words come from config [gitCommit] stopWords
 TOOLS_0_1_17 = TOOLS_0_1_16
+# 0.1.18: no new tool - gitCommit hands the paths to git through a file in the call's directory, no cap on their number
+TOOLS_0_1_18 = TOOLS_0_1_17
 
 
 class Edit(pydantic.BaseModel):
@@ -302,13 +304,15 @@ def build_server(rt: Runtime) -> FastMCP:
     async def git_commit(sessionId: str, repo: str, paths: list[str], message: str, push: bool = True,
                          timeoutSeconds: int | None = None) -> Reply:
         """Commits exactly `paths` of the git repository at `repo`, then pushes - git run directly, no pwsh, nothing
-        quoted: `git add -- <paths>` (new, modified and deleted files), `git commit -F - -- <paths>` (the message on stdin;
-        another path's staged change stays out of the commit and stays staged), then `git push origin HEAD` unless push
-        is false. A path names one file, or one deleted since HEAD, under the repository's top level - never the
-        repository itself, a directory or a wildcard. A message containing a stop-word (config [gitCommit] stopWords, by
-        default `Co-Authored-By` and `Assisted-by: Claude`; case-insensitive) is refused STOP_WORD with `stopWords` -
-        the ones found - and nothing is run. Header: repo, branch, commit, files, pushed, exitCode (0 when every step succeeded), step (the step that
-        failed), timedOut; content 1: the commit's name-status and git's push output, or the failed step's output."""
+        quoted: `git add` (new, modified and deleted files), `git commit -F -` (the message on stdin; another path's
+        staged change stays out of the commit and stays staged), then `git push origin HEAD` unless push is false. Any
+        number of paths: the call writes them to pathspec.txt in its own run directory (header callId) and both steps
+        read them from there (--pathspec-from-file) - nothing to prepare on the caller's side. A path names one file,
+        or one deleted since HEAD, under the repository's top level - never the repository itself, a directory or a
+        wildcard. A message containing a stop-word (config [gitCommit] stopWords, by default `Co-Authored-By` and
+        `Assisted-by: Claude`; case-insensitive) is refused STOP_WORD with `stopWords` - the ones found - and nothing is
+        run. Header: callId, repo, branch, commit, files, pushed, exitCode (0 when every step succeeded), step (the step
+        that failed), timedOut; content 1: the commit's name-status and git's push output, or the failed step's output."""
         return await anyio.to_thread.run_sync(run_git_commit, rt, sessionId, repo, paths, message, push, timeoutSeconds)
 
     install_call_handler(mcp, rt)

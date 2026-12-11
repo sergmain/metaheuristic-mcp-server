@@ -10,7 +10,7 @@ import pytest
 
 from mh_mcp_server.config import load_config, read_text_if_exists
 from mh_mcp_server.execution import production_runtime
-from mh_mcp_server.gitcommit import STOP_WORDS, git_commit, stop_words_in
+from mh_mcp_server.gitcommit import STOP_WORDS, git_commit, pathspec_line, pathspec_text, stop_words_in
 from mh_mcp_server.session_state import SessionState, save_state
 from support import call, connect, write_home
 
@@ -66,6 +66,71 @@ def test_only_the_named_paths_are_committed_and_another_staged_change_stays_stag
     assert committed(work) == ["M\ta.txt"]
     assert git(work, "diff", "--cached", "--name-only") == "b.txt"
     assert reply.header["commit"] == git(work, "rev-parse", "--short", "HEAD")
+
+
+def test_1200_paths_go_into_one_commit_and_another_staged_change_stays_staged(tmp_path: Path):
+    _, work = repos(tmp_path)
+    names = [f"many/file_number_{i:04d}.txt" for i in range(1200)]
+    (work / "many").mkdir()
+    for i, name in enumerate(names):
+        (work / name).write_text(f"{i}\n", encoding="utf-8")
+    (work / "b.txt").write_text("b3\n", encoding="utf-8")
+    git(work, "add", "--", "b.txt")            # staged by another chat
+    head = git(work, "rev-parse", "HEAD")
+
+    reply = git_commit(runtime(tmp_path), SID, str(work), names, "1200 files", push=False)
+
+    # 0.1.18: the paths go to git through a file, so their number has no limit (was: more than 200 refused)
+    assert not reply.is_error and reply.header["exitCode"] == 0, reply
+    assert (reply.header["files"], reply.header["commit"]) == (1200, git(work, "rev-parse", "--short", "HEAD"))
+    assert git(work, "rev-parse", "HEAD~1") == head
+    assert committed(work) == [f"A\t{name}" for name in names]
+    assert git(work, "diff", "--cached", "--name-only") == "b.txt"
+
+
+def test_the_paths_are_kept_in_the_pathspec_file_of_the_calls_directory(tmp_path: Path):
+    # 0.1.18: the call's own runs/<sessionId>/<callId>/pathspec.txt - the paths as git got them, relative to the top,
+    # once each, in the order named
+    _, work = repos(tmp_path)
+    (work / "a.txt").write_text("a14\n", encoding="utf-8")
+    (work / "sub" / "s.txt").write_text("s3\n", encoding="utf-8")
+
+    reply = git_commit(runtime(tmp_path), SID, str(work / "sub"), ["s.txt", "../a.txt", "./s.txt"], "kept", push=False)
+
+    assert reply.header["exitCode"] == 0 and reply.call_id == reply.header["callId"], reply
+    pathspec = tmp_path / "home" / "runs" / SID / reply.header["callId"] / "pathspec.txt"
+    assert pathspec.read_bytes() == b"sub/s.txt\na.txt\n"
+
+
+def test_a_path_with_cyrillic_and_spaces_is_committed_through_the_file(tmp_path: Path):
+    _, work = repos(tmp_path)
+    name = "папка с пробелом/файл №1.txt"
+    (work / "папка с пробелом").mkdir()
+    (work / name).write_text("x\n", encoding="utf-8")
+
+    reply = git_commit(runtime(tmp_path), SID, str(work), [name], "cyrillic path", push=False)
+
+    assert reply.header["exitCode"] == 0, reply
+    assert committed(work) == [f"A\t{name}"]
+
+
+@pytest.mark.parametrize("path, line", [
+    ("a.txt", "a.txt"),
+    ("папка с пробелом/файл №1.txt", "папка с пробелом/файл №1.txt"),
+    ("back\\slash/x", "back\\slash/x"),
+    ("mid\"quote", "mid\"quote"),
+    ("\"quoted\".txt", "\"\\\"quoted\\\".txt\""),
+    ("a\nb", "\"a\\nb\""),
+    ("a\rb", "\"a\\rb\""),
+    ("\"x\\y\tz\x01", "\"\\\"x\\\\y\\tz\\001\""),
+])
+def test_pathspec_line_quotes_only_a_path_git_would_misread(path: str, line: str):
+    assert pathspec_line(path) == line
+
+
+def test_pathspec_text_ends_every_line_with_lf():
+    assert pathspec_text(["a.txt", "sub dir/b.txt"]) == "a.txt\nsub dir/b.txt\n"
+    assert pathspec_text([]) == ""
 
 
 def test_a_new_file_and_a_deleted_file_are_committed(tmp_path: Path):

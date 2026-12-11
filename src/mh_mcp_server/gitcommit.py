@@ -25,6 +25,15 @@ or pushed. The check is a case-insensitive substring match, since git trailers a
 
 Since 0.1.17 the list is config [gitCommit] stopWords (config.Config.git_stop_words), whose default equals STOP_WORDS;
 a home's list replaces the default as a whole, and [] turns the check off.
+
+Since 0.1.18 the paths reach git through a file, not its command line. The caller still names them in `paths`; once
+every path has passed the checks, the call gets its own directory runs/<sessionId>/<callId>/ (header callId) and writes
+PATHSPEC_FILE there, one path per line, UTF-8 (pathspec_line), which both steps read:
+  git --literal-pathspecs add --pathspec-from-file=<file>
+  git --literal-pathspecs commit -q -F - --pathspec-from-file=<file>
+A Windows command line ends at 32,767 characters (probed 2026-12-11: 380 paths of 85 characters did not start, WinError
+206), which is what the old cap of 200 paths stood in for; there is no cap now. The semantics are those of `-- <paths>`:
+probed on git 2.45.1, 1200 files went into one commit and a change another chat had staged stayed out and staged.
 """
 
 from __future__ import annotations
@@ -34,6 +43,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
+from mh_mcp_server.calls import allocate_call, runs_dir
 from mh_mcp_server.children import Finished, env_value, run_child, without
 from mh_mcp_server.config import excluded_by, is_under
 from mh_mcp_server.execution import Reply, Runtime, command_env, refusal
@@ -41,7 +51,7 @@ from mh_mcp_server.files import _target
 from mh_mcp_server.session_id import is_valid_session_id
 from mh_mcp_server.session_state import load_state
 
-PATHS_MAX = 200
+PATHSPEC_FILE = "pathspec.txt"
 WILDCARDS = frozenset("*?[")
 OUTPUT_CHARS = 8000
 # 0.1.16: a commit message containing any of these (case-insensitive) is refused STOP_WORD
@@ -71,6 +81,24 @@ def stop_words_in(message: str, stop_words: Sequence[str] = STOP_WORDS) -> tuple
     return tuple(word for word in stop_words if word.casefold() in folded)
 
 
+# git reads a pathspec file line by line (LF or CRLF) and C-unquotes a line that starts with a double quote
+_C_ESCAPES = {"\\": "\\\\", "\"": "\\\"", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def pathspec_line(path: str) -> str:
+    """One line of the pathspec file: `path` as it is, or C-quoted as git's core.quotePath writes it where git would
+    misread it otherwise - a leading double quote (git unquotes such a line) or a line break (git splits at LF / CRLF).
+    Neither can occur in a Windows file name."""
+    if not path.startswith("\"") and "\n" not in path and "\r" not in path:
+        return path
+    return "\"" + "".join(_C_ESCAPES.get(c) or (f"\\{ord(c):03o}" if ord(c) < 0x20 else c) for c in path) + "\""
+
+
+def pathspec_text(paths: Sequence[str]) -> str:
+    """The pathspec file: one line per path, each ended by LF."""
+    return "".join(pathspec_line(path) + "\n" for path in paths)
+
+
 def message_bytes(message: str) -> bytes:
     return message.replace("\r\n", "\n").encode("utf-8")
 
@@ -89,9 +117,9 @@ def git_commit(rt: Runtime, session_id: str, repo: str, paths: Sequence[str], me
     timeout = rt.config.default_foreground_seconds if timeout_seconds is None else timeout_seconds
     if timeout > rt.config.max_foreground_seconds:
         return refusal("TIMEOUT_TOO_LARGE", session_id, max=rt.config.max_foreground_seconds)
-    if not paths or len(paths) > PATHS_MAX or not message.strip() or timeout < 1:
+    if not paths or not message.strip() or timeout < 1:
         return refusal("BAD_ARGUMENTS", session_id,
-                       message=f"paths: 1 - {PATHS_MAX}, message must not be blank, timeoutSeconds >= 1")
+                       message="paths: at least one, message must not be blank, timeoutSeconds >= 1")
     triggered = stop_words_in(message, rt.config.git_stop_words)
     if triggered:
         return refusal("STOP_WORD", session_id, stopWords=list(triggered),
@@ -136,7 +164,10 @@ def git_commit(rt: Runtime, session_id: str, repo: str, paths: Sequence[str], me
         if relative not in relatives:
             relatives.append(relative)
 
-    header: dict[str, Any] = {"repo": str(top)}
+    call_id, call_dir = allocate_call(runs_dir(rt.home, session_id))
+    pathspec = call_dir / PATHSPEC_FILE
+    pathspec.write_bytes(pathspec_text(relatives).encode("utf-8"))
+    header: dict[str, Any] = {"callId": call_id, "repo": str(top)}
 
     def finish(step: str | None, finished: Finished | None, *outputs: bytes) -> Reply:
         if step is not None:
@@ -147,13 +178,13 @@ def git_commit(rt: Runtime, session_id: str, repo: str, paths: Sequence[str], me
         else:
             header["exitCode"] = 0
         header["seconds"] = round(time.monotonic() - started, 2)
-        return Reply(header, text_of(*outputs) or None, False, None, session_id)
+        return Reply(header, text_of(*outputs) or None, False, call_id, session_id)
 
-    added = run("--literal-pathspecs", "add", "--", *relatives, cwd=top)
+    added = run("--literal-pathspecs", "add", f"--pathspec-from-file={pathspec}", cwd=top)
     if added.exit_code != 0:
         return finish("add", added, added.stdout, added.stderr)
-    committed = run("-c", "core.quotepath=false", "--literal-pathspecs", "commit", "-q", "-F", "-", "--", *relatives,
-                    stdin=message_bytes(message), cwd=top)
+    committed = run("-c", "core.quotepath=false", "--literal-pathspecs", "commit", "-q", "-F", "-",
+                    f"--pathspec-from-file={pathspec}", stdin=message_bytes(message), cwd=top)
     if committed.exit_code != 0:
         return finish("commit", committed, committed.stdout, committed.stderr)
     shown = run("-c", "core.quotepath=false", "show", "--name-status", "--format=%h %s", "HEAD", cwd=top)
